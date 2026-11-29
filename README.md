@@ -29,28 +29,71 @@
 - **コピー**:シートのA1に貼り付けると列に分かれます
 - 列:日付/時刻/日程(章と日)/単元/問題ID/レベル/問題/自分の答え/正解/結果/秒/回数
 
-### 1問ごとに自動で追記する(任意)
+### 自動記録と、端末をまたいだ同期(地理スタディエイドと同じ方式)
 
-1. Googleスプレッドシートを新規作成 → 拡張機能 → Apps Script
-2. 下のコードを貼り付けて保存
+記録用シート「美咲 物理 学習記録」に、1問ごとに1行ずつ追記します。あわせて進み具合を「同期」シートに保存し、iPhoneとiPadなど別の端末でも同じ進み具合になります。
+
+1. スプレッドシートを開く → 拡張機能 → Apps Script
+2. 下のコードを貼り付けて保存(以前のコードがあれば全部入れかえる)
 3. デプロイ → 新しいデプロイ → 種類「ウェブアプリ」、実行ユーザー「自分」、アクセス「全員」
-4. 表示されたURL(…/exec)を、アプリの「成績と復習リスト」の入力欄に貼る
+   以前のコードから入れかえたときは、デプロイを管理 → 編集(鉛筆)→ バージョン「新バージョン」→ デプロイ(URLは変わりません)
+4. 表示されたURL(…/exec)を、index.html の `GAS_DEFAULT=''` の '' の中に書きこむ。こうすると、どの端末も開くだけでつながります(端末ごとの設定は不要)
+   書きこまない場合は、端末ごとに一度 `https://(アプリのアドレス)/?gas=(URL)` を開くか、成績画面の入力欄に貼り付けます
 
 ```js
+// 「美咲 物理 学習記録」用 Apps Script(記録の追記 + 端末間の同期)
 function doPost(e) {
   const d = JSON.parse(e.postData.contents);
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const sh = ss.getSheetByName('記録') || ss.insertSheet('記録');
-  if (sh.getLastRow() === 0) sh.appendRow(d.head);
-  d.rows.forEach(r => sh.appendRow(r));
+  if (d.rows && d.rows.length) {
+    const sh = ss.getSheetByName('記録') || ss.insertSheet('記録');
+    if (sh.getLastRow() === 0) sh.appendRow(d.head);
+    sh.getRange(sh.getLastRow() + 1, 1, d.rows.length, d.rows[0].length).setValues(d.rows);
+  }
+  if (d.reset || d.state) {
+    const lock = LockService.getScriptLock();
+    lock.waitLock(20000);
+    try {
+      const cur = readState_(ss);
+      if (d.reset) { if ((d.ep || 0) > (cur.ep || 0)) writeState_(ss, { ep: d.ep, log: [] }); }
+      else if ((d.state.ep || 0) > (cur.ep || 0)) writeState_(ss, merge_({ ep: d.state.ep, log: [] }, d.state));
+      else if ((d.state.ep || 0) === (cur.ep || 0)) writeState_(ss, merge_(cur, d.state));
+    } finally { lock.releaseLock(); }
+  }
   return ContentService.createTextOutput('ok');
+}
+function doGet(e) {
+  const out = JSON.stringify(readState_(SpreadsheetApp.getActiveSpreadsheet()));
+  const cb = e && e.parameter && e.parameter.callback;
+  if (cb && /^[A-Za-z0-9_]+$/.test(cb)) return ContentService.createTextOutput(cb + '(' + out + ')').setMimeType(ContentService.MimeType.JAVASCRIPT);
+  return ContentService.createTextOutput(out).setMimeType(ContentService.MimeType.JSON);
+}
+function syncSheet_(ss) { return ss.getSheetByName('同期') || ss.insertSheet('同期'); }
+function readState_(ss) {
+  const sh = syncSheet_(ss), n = sh.getLastRow();
+  if (!n) return {};
+  try { return JSON.parse(sh.getRange(1, 1, n, 1).getValues().map(function (r) { return r[0]; }).join('')); } catch (err) { return {}; }
+}
+function writeState_(ss, o) {
+  const sh = syncSheet_(ss), s = JSON.stringify(o), rows = [];
+  for (let i = 0; i < s.length; i += 40000) rows.push([s.slice(i, i + 40000)]);
+  sh.clearContents();
+  sh.getRange(1, 1, rows.length, 1).setNumberFormat('@').setValues(rows);
+}
+function merge_(a, b) {
+  const seen = {}; a.log = a.log || [];
+  a.log.forEach(function (x) { seen[x[0] + '|' + x[1]] = 1; });
+  (b.log || []).forEach(function (x) { const k = x[0] + '|' + x[1]; if (!seen[k]) { seen[k] = 1; a.log.push(x); } });
+  a.log.sort(function (x, y) { return x[0] - y[0]; });
+  if (a.log.length > 8000) a.log = a.log.slice(-8000);
+  return a;
 }
 ```
 
-単元別の正答率を出すには、別シートに次の式を入れます(例:光の反射)。
-
-```
-=COUNTIFS(記録!D:D,"光の反射",記録!J:J,"○")/COUNTIF(記録!D:D,"光の反射")
-```
+- アプリを開いたとき(と、1分以上はなれてもどったとき)に、ほかの端末の記録を取りこみます
+- 答えると、数秒後にその端末の分を送ります。通信できないときは端末にためて、次につながったときに送ります
+- 成績画面の「記録をすべて消す」は、ほかの端末にも次に開いたときに伝わります(「記録」シートの行は残ります)
+- 「同期」シートの中身は機械用の文字列なので、さわらないでください
+- 「復習リスト」「単元別まとめ」「日ごと」のシートは、「記録」から自動で集計されます
 
 URLを知っている人は誰でもシートに書き込めるので、URLは公開しないでください。

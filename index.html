@@ -77,6 +77,7 @@ const $=(s,e=document)=>e.querySelector(s);
 const el=(tag,cls,html)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(html!=null)e.innerHTML=html;return e};
 const LS={get(k,d){try{const v=JSON.parse(localStorage.getItem(k));return v==null?d:v}catch(e){return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
 let LOG=LS.get('phys1_log',[]);
+try{const g=new URLSearchParams(location.search).get('gas');if(g&&g.indexOf('https://script.google.com/')===0){LS.set('phys1_gas',g);history.replaceState(null,'',location.pathname)}}catch(e){}
 const app=$('#app');
 
 /* ---------- 紙ふぶき ---------- */
@@ -341,7 +342,32 @@ const ALLQ=()=>UNITS.filter(u=>u.ch===CH).flatMap(u=>u.qs.map(q=>Object.assign({
 /* ---------- 記録 ---------- */
 const HEAD=['日付','時刻','日程','単元','問題ID','レベル','問題','自分の答え','正解','結果','秒','回数'];
 const row=r=>[r.d,r.t,r.day,r.unit,r.id,r.lv==='W'?'ワーク':r.lv==='P'?'要点':r.lv==='H'?'高校接続':r.lv===2?'発展':'基本',r.q,r.my,r.ans,r.ok?'○':'×',r.sec,r.n];
-function addLog(r){r.day='第'+CH+'章 '+r.day;LOG.push(r);LS.set('phys1_log',LOG);const url=LS.get('phys1_gas','');if(url){try{fetch(url,{method:'POST',mode:'no-cors',headers:{'Content-Type':'text/plain'},body:JSON.stringify({head:HEAD,rows:[row(r)]})}).catch(()=>{})}catch(e){}}}
+/* ===== スプレッドシートへの自動記録と、端末をまたぐ同期(地理スタディエイドと同じ方式) ===== */
+const GAS_DEFAULT='';
+let EP=LS.get('phys1_ep',0),VIEW='';
+(()=>{let ch=false;LOG.forEach((r,i)=>{if(!r.ts){const m=/(\d+)\/(\d+)\/(\d+)/.exec(r.d||''),h=/(\d+):(\d+)/.exec(r.t||'');r.ts=(m?new Date(+m[1],m[2]-1,+m[3],h?+h[1]:0,h?+h[2]:0).getTime():Date.now()-LOG.length*1000)+i;ch=true}});if(ch)LS.set('phys1_log',LOG)})();
+const Gas={q:LS.get('phys1_gasq',[]),busy:false,get url(){return LS.get('phys1_gas','')||GAS_DEFAULT},
+ keep(){LS.set('phys1_gasq',this.q.slice(-800))},add(rw){this.q.push(rw);this.keep();this.flush()},
+ flush(){const u=this.url;if(!u||this.busy||!this.q.length)return;this.busy=true;const n=Math.min(this.q.length,200),body=JSON.stringify({head:HEAD,rows:this.q.slice(0,n)});
+  fetch(u,{method:'POST',mode:'no-cors',headers:{'Content-Type':'text/plain;charset=utf-8'},body,keepalive:body.length<60000}).then(()=>{this.q.splice(0,n);this.keep();this.busy=false;if(this.q.length)this.flush()}).catch(()=>{this.busy=false})}};
+addEventListener('online',()=>Gas.flush());
+function addLog(r){r.day='第'+CH+'章 '+r.day;r.ts=Date.now();LOG.push(r);LS.set('phys1_log',LOG);Gas.add(row(r))}
+const DEF=()=>{if(DEF.m)return DEF.m;const m={};UNITS.forEach(u=>{if(u.final)return;const day='第'+u.ch+'章 '+u.day+'日目';u.qs.forEach(q=>m[q.id]={day,unit:u.name,lv:q.hs?'H':q.lv,q:strip(q.q),ans:q.opts?strip(q.opts[0]):q.ans+(q.u||'')});u.pts.forEach((p,k)=>m['p:'+u.id+':'+k]={day,unit:u.name,lv:'P',q:strip(p),ans:''})});WORK.forEach(w=>{const u=U(unitOf(w));m[wid(w)]={day:'第'+(u?u.ch:1)+'章 ワーク',unit:'ワークp'+w.p,lv:'W',q:w.t,ans:w.a||'解答冊子で確認'}});return DEF.m=m};
+const SYNC={base:null,st:'まだ取得していません',hid:0,busy:false,
+ key:x=>x[0]+'|'+x[1],comp:r=>[r.ts,r.id,r.ok?1:0,r.my,r.sec],
+ full(x){const d=DEF()[x[1]]||{day:'',unit:'',lv:1,q:x[1],ans:''},t=new Date(x[0]);return{d:t.toLocaleDateString('ja-JP'),t:t.toLocaleTimeString('ja-JP',{hour:'2-digit',minute:'2-digit'}),day:d.day,unit:d.unit,id:x[1],lv:d.lv,q:d.q,my:x[3],ans:d.ans,ok:!!x[2],sec:x[4],n:1,ts:x[0]}},
+ renum(){LOG.sort((a,b)=>a.ts-b.ts);const c={};LOG.forEach(r=>{c[r.id]=(c[r.id]||0)+1;r.n=c[r.id]})},
+ merge(rem){const seen={};LOG.forEach(r=>seen[r.ts+'|'+r.id]=1);let ch=false;(rem||[]).forEach(x=>{const k=this.key(x);if(!seen[k]){seen[k]=1;LOG.push(this.full(x));ch=true}});if(ch)this.renum();return ch},
+ diff(){const seen={};((this.base||{}).log||[]).forEach(x=>seen[this.key(x)]=1);const l=LOG.filter(r=>!seen[r.ts+'|'+r.id]).map(this.comp);return l.length||EP>((this.base||{}).ep||0)?{ep:EP,log:l}:null},
+ get(){const g=Gas.url,u=g+(g.includes('?')?'&':'?')+'sync=1';return fetch(u,{redirect:'follow'}).then(r=>r.json()).catch(()=>new Promise((res,rej)=>{const cb='__physsync'+Date.now(),sc=document.createElement('script'),end=()=>{delete window[cb];sc.remove()};window[cb]=o=>{end();res(o)};sc.onerror=()=>{end();rej()};sc.src=u+'&callback='+cb;document.head.appendChild(sc);setTimeout(()=>{if(window[cb]){end();rej()}},8000)}))},
+ show(){const e=$('#syncst');if(e)e.textContent=Gas.url?'📗 スプレッドシートに自動記録・端末間の同期:'+this.st:'📗 スプレッドシートへの自動記録:未設定(成績画面から設定)'},
+ pull(){if(!Gas.url||!navigator.onLine){this.show();return Promise.resolve()}return this.get().then(r=>{if(!r||typeof r!=='object')throw 0;let ch=false;if((r.ep||0)>EP){LOG=[];EP=r.ep;LS.set('phys1_ep',EP);ch=true}
+   r.log=r.log||[];this.base=r;if((r.ep||0)===EP&&this.merge(r.log))ch=true;const x=new Date();this.st='最後に取得 '+x.getHours()+':'+String(x.getMinutes()).padStart(2,'0');
+   if(ch){LS.set('phys1_log',LOG);if(VIEW==='top')chapters();else if(VIEW==='home')home()}this.push()}).catch(()=>{this.st='取得できません(Apps Scriptのコードとデプロイを確認)'}).then(()=>this.show())},
+ push(){if(!Gas.url||!this.base||this.busy||!navigator.onLine)return;const d=this.diff();if(!d)return;this.busy=true;const body=JSON.stringify({state:d});
+  fetch(Gas.url,{method:'POST',mode:'no-cors',headers:{'Content-Type':'text/plain;charset=utf-8'},body,keepalive:body.length<60000}).then(()=>{if((this.base.ep||0)<EP)this.base={ep:EP,log:[]};this.base.log=this.base.log.concat(d.log);this.busy=false}).catch(()=>{this.busy=false})},
+ reset(){EP=Date.now();LS.set('phys1_ep',EP);this.base={ep:EP,log:[]};Gas.q=[];Gas.keep();if(Gas.url)fetch(Gas.url,{method:'POST',mode:'no-cors',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({reset:true,ep:EP})}).catch(()=>{})},
+ start(){Gas.flush();this.pull();setInterval(()=>this.push(),5000);addEventListener('online',()=>this.pull());document.addEventListener('visibilitychange',()=>{if(document.hidden){this.hid=Date.now();this.push()}else if(Date.now()-this.hid>60000)this.pull()});addEventListener('pagehide',()=>this.push())}};
 const lastOf=id=>{for(let i=LOG.length-1;i>=0;i--)if(LOG[i].id===id)return LOG[i];return null};
 const prog=u=>{const ws=wOf(u.id),tot=u.qs.length+ws.length;return tot?(u.qs.filter(q=>{const l=lastOf(q.id);return l&&l.ok}).length+ws.filter(i=>wMark(i)==='○').length)/tot:0};
 function finalQs(){const all=ALLQ(),z=all.filter(q=>q.lv===2),w=all.filter(q=>{const l=lastOf(q.id);return q.lv===1&&l&&!l.ok});return shuffle(z.concat(w)).slice(0,18)}
@@ -1167,12 +1193,12 @@ UNITS.push(
 {id:'final4',ch:4,day:2,ic:'🏆',name:'総合テスト',final:true,labs:[],pts:[],qs:[]});
 
 /* ---------- 画面 ---------- */
-function go(fn){stopLab();app.innerHTML='';const c=$('.combo');if(c)c.remove();scrollTo(0,0);fn()}
-function chapters(){RET=null;CTX=null;go(()=>{app.appendChild(el('h1','','中学物理 集中復習'));app.appendChild(el('p','sub','ワーク「中学の物理」に沿って、ラボで動かす → 要点 → ワーク → 確認問題'));
+function go(fn){VIEW='';stopLab();app.innerHTML='';const c=$('.combo');if(c)c.remove();scrollTo(0,0);fn()}
+function chapters(){RET=null;CTX=null;go(()=>{VIEW='top';app.appendChild(el('h1','','中学物理 集中復習'));app.appendChild(el('p','sub','ワーク「中学の物理」に沿って、ラボで動かす → 要点 → ワーク → 確認問題'));
  [1,2,3,4].forEach(c=>{const us=UNITS.filter(u=>u.ch===c&&!u.final),p=us.reduce((s,u)=>s+prog(u),0)/us.length,cd=el('div','card unit','<div class="ic">'+CHS[c].ic+'</div><div style="flex:1"><div class="nm">'+CHS[c].name+'</div><div class="sub">'+CHS[c].sub+'</div><div class="bar"><i style="width:'+p*100+'%"></i></div><div class="sub">達成度 '+Math.round(p*100)+'%・'+us.length+'単元・ラボ'+us.reduce((s,u)=>s+u.labs.length,0)+'種類</div></div>');cd.onclick=()=>{CH=c;LS.set('phys_ch',c);home()};app.appendChild(cd)});
  const sb=el('button','btn ghost',SND?'🔊 効果音:ON':'🔇 効果音:OFF');sb.onclick=()=>{SND=!SND;LS.set('phys_snd',SND);sb.textContent=SND?'🔊 効果音:ON':'🔇 効果音:OFF';if(SND)beep(880,.1)};app.appendChild(sb);
- app.appendChild(el('p','sub','第2章・第3章のラボには、指で回せる立体(3D)と音が入っています。'))})}
-function home(){RET=null;CTX=null;go(()=>{const bk=el('button','back','← 章の選択へ');bk.onclick=chapters;app.appendChild(bk);
+ app.appendChild(el('p','sub','第2章・第3章のラボには、指で回せる立体(3D)と音が入っています。'));const ss=el('p','sub');ss.id='syncst';app.appendChild(ss);SYNC.show()})}
+function home(){RET=null;CTX=null;go(()=>{VIEW='home';const bk=el('button','back','← 章の選択へ');bk.onclick=chapters;app.appendChild(bk);
  app.appendChild(el('h1','',CHS[CH].name));app.appendChild(el('p','sub',CHS[CH].sub));
  const us=CU().filter(u=>!u.final),p=us.reduce((s,u)=>s+prog(u),0)/us.length;
  const tp=el('div','card','<div class="sub">この章の達成度(ワークを自力で解けた＋確認問題が○)</div><div class="big">'+Math.round(p*100)+'%</div><div class="bar"><i style="width:'+p*100+'%"></i></div>');app.appendChild(tp);
@@ -1236,10 +1262,10 @@ function results(){go(()=>{const bk=el('button','back','← もどる');bk.oncli
  const b1=el('button','btn','CSVをダウンロード');b1.onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv()],{type:'text/csv'}));a.download='物理_学習記録_'+new Date().toISOString().slice(0,10)+'.csv';a.click()};ex.appendChild(b1);
  const b2=el('button','btn ghost','コピー(シートにそのまま貼り付け)');b2.onclick=()=>{const tsv=[HEAD].concat(LOG.map(row)).map(r=>r.join('\t')).join('\n');(navigator.clipboard?navigator.clipboard.writeText(tsv):Promise.reject()).then(()=>b2.textContent='コピーしました').catch(()=>b2.textContent='コピーできませんでした。CSVを使ってください')};ex.appendChild(b2);
  ex.appendChild(el('p','sub','自動記録(任意):Google Apps ScriptのウェブアプリURLを入れると、1問解くたびにシートへ追記します。手順はREADMEにあります。'));
- const inp=el('input','url');inp.placeholder='https://script.google.com/macros/s/…/exec';inp.value=LS.get('phys1_gas','');inp.onchange=()=>LS.set('phys1_gas',inp.value.trim());ex.appendChild(inp);
+ const inp=el('input','url');inp.placeholder='https://script.google.com/macros/s/…/exec';inp.value=Gas.url;inp.onchange=()=>{LS.set('phys1_gas',inp.value.trim());Gas.flush();SYNC.pull()};ex.appendChild(inp);const sy=el('p','sub');sy.id='syncst';ex.appendChild(sy);SYNC.show();
  const b3=el('button','btn ghost','これまでの記録をまとめて送信');b3.onclick=()=>{const url=inp.value.trim();if(!url){b3.textContent='先にURLを入れてください';return}LS.set('phys1_gas',url);fetch(url,{method:'POST',mode:'no-cors',headers:{'Content-Type':'text/plain'},body:JSON.stringify({head:HEAD,rows:LOG.map(row)})}).then(()=>b3.textContent='送信しました(シートを確認してください)').catch(()=>b3.textContent='送信できませんでした')};ex.appendChild(b3);
- const rs=el('button','btn ghost','記録をすべて消す');rs.onclick=()=>{if(rs.dataset.c){LOG=[];LS.set('phys1_log',LOG);results()}else{rs.dataset.c=1;rs.textContent='もう一度押すと消去します(先にCSVを保存)'}};app.appendChild(rs)})}
-chapters();
+ const rs=el('button','btn ghost','記録をすべて消す');rs.onclick=()=>{if(rs.dataset.c){LOG=[];LS.set('phys1_log',LOG);SYNC.reset();results()}else{rs.dataset.c=1;rs.textContent='もう一度押すと消去します(ほかの端末の記録も消えます。スプレッドシートの「記録」は残ります)'}};app.appendChild(rs)})}
+chapters();SYNC.start();
 </script>
 </body>
 </html>
