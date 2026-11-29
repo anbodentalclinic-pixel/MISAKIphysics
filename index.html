@@ -343,7 +343,7 @@ const ALLQ=()=>UNITS.filter(u=>u.ch===CH).flatMap(u=>u.qs.map(q=>Object.assign({
 const HEAD=['日付','時刻','日程','単元','問題ID','レベル','問題','自分の答え','正解','結果','秒','回数'];
 const row=r=>[r.d,r.t,r.day,r.unit,r.id,r.lv==='W'?'ワーク':r.lv==='P'?'要点':r.lv==='H'?'高校接続':r.lv===2?'発展':'基本',r.q,r.my,r.ans,r.ok?'○':'×',r.sec,r.n];
 /* ===== スプレッドシートへの自動記録と、端末をまたぐ同期(地理スタディエイドと同じ方式) ===== */
-const GAS_DEFAULT='';
+const GAS_DEFAULT='https://script.google.com/macros/s/AKfycbwkQEQzFpEU3OXKXHEaFCDrJaSaaX40C_v8tb6Xz7OpJNMqiMq_LZPjs5C5hRRIT-7gWw/exec';
 let EP=LS.get('phys1_ep',0),VIEW='';
 (()=>{let ch=false;LOG.forEach((r,i)=>{if(!r.ts){const m=/(\d+)\/(\d+)\/(\d+)/.exec(r.d||''),h=/(\d+):(\d+)/.exec(r.t||'');r.ts=(m?new Date(+m[1],m[2]-1,+m[3],h?+h[1]:0,h?+h[2]:0).getTime():Date.now()-LOG.length*1000)+i;ch=true}});if(ch)LS.set('phys1_log',LOG)})();
 const Gas={q:LS.get('phys1_gasq',[]),busy:false,get url(){return LS.get('phys1_gas','')||GAS_DEFAULT},
